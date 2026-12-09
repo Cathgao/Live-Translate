@@ -23,6 +23,9 @@
     "allowImportingTsExtensions": true,
     "noEmit": true
   },
+  "include": [
+    "server.ts"
+  ],
   "exclude": [
     "node_modules",
     "dist",

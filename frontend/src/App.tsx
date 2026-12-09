@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Mic, Square, Loader2, AlertCircle, Volume2, VolumeX, RefreshCw, Download, Settings as SettingsIcon, X, Github, Sun, FileText } from 'lucide-react';
-import { loadSettings, saveSettings, RANGES, vadLabel, DEFAULT_SETTINGS, TARGET_LANGUAGES, loadTokenUsage, saveTokenUsage, clearTokenUsage } from './settings';
+import { loadSettings, saveSettings, RANGES, vadLabel, DEFAULT_SETTINGS, TARGET_LANGUAGES, loadTokenUsage, saveTokenUsage, clearTokenUsage, type ModelOption } from './settings';
 
 // --- Console Log Interceptor & Downloader ---
 interface LogEntry {
@@ -231,6 +231,22 @@ class AudioRecorderManager {
   }
 
   private handlePcm(incoming: Int16Array) {
+    // Fast-path: pcm-worklet.js already buffers exact CHUNK_SAMPLES (1600) little-endian Int16 frames.
+    if (this.sampleAcc.length === 0 && incoming.length === CHUNK_SAMPLES) {
+      if (this.onChunkCallback) {
+        this.onChunkCallback(
+          arrayBufferToBase64(incoming.buffer.slice(incoming.byteOffset, incoming.byteOffset + incoming.byteLength)),
+          PCM_MIME_TYPE,
+        );
+      }
+      const now = Date.now();
+      if (!this.lastLogTime || now - this.lastLogTime > 2000) {
+        console.log(`[worklet] emitted 1 chunk(s) in this tick (100ms of audio)`);
+        this.lastLogTime = now;
+      }
+      return;
+    }
+
     const merged = new Int16Array(this.sampleAcc.length + incoming.length);
     merged.set(this.sampleAcc, 0);
     merged.set(incoming, this.sampleAcc.length);
@@ -294,29 +310,39 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
   const chunkSize = 0x8000;
   for (let i = 0; i < bytes.length; i += chunkSize) {
-    binary += String.fromCharCode.apply(null, Array.from(bytes.subarray(i, i + chunkSize)) as any);
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
   }
   return btoa(binary);
 }
 
 class TranslationAudioPlayer {
   private audioContext: AudioContext | null = null;
+  private gainNode: GainNode | null = null;
   private nextStartTime: number = 0;
   private muted: boolean = false;
 
-  setMuted(m: boolean) { this.muted = m; }
+  setMuted(m: boolean) {
+    this.muted = m;
+    if (this.gainNode && this.audioContext) {
+      this.gainNode.gain.setValueAtTime(m ? 0 : 1, this.audioContext.currentTime);
+    }
+  }
 
   private ensureContext(): AudioContext {
     if (!this.audioContext) {
       const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-      this.audioContext = new AudioCtx({ sampleRate: 24000 });
+      const ctx = new AudioCtx({ sampleRate: 24000 });
+      const gain = ctx.createGain();
+      gain.gain.value = this.muted ? 0 : 1;
+      gain.connect(ctx.destination);
+      this.audioContext = ctx;
+      this.gainNode = gain;
     }
     return this.audioContext;
   }
 
   enqueue(base64Pcm: string) {
-    if (this.muted) return;
-    if (!base64Pcm) return;
+    if (this.muted || !base64Pcm) return;
     try {
       const ctx = this.ensureContext();
       if (ctx.state === 'suspended') {
@@ -324,24 +350,25 @@ class TranslationAudioPlayer {
       }
 
       const raw = atob(base64Pcm);
-      const byteLen = raw.length;
-      const buffer = new ArrayBuffer(byteLen - (byteLen % 2));
-      const view = new DataView(buffer);
-      for (let i = 0; i < byteLen - 1; i += 2) {
-        view.setInt16(i, (raw.charCodeAt(i + 1) << 8) | raw.charCodeAt(i), true);
-      }
-      const int16 = new Int16Array(buffer);
-      const float32 = new Float32Array(int16.length);
-      for (let i = 0; i < int16.length; i++) {
-        float32[i] = int16[i] / (int16[i] < 0 ? 0x8000 : 0x7fff);
+      const sampleCount = Math.floor(raw.length / 2);
+      if (sampleCount === 0) return;
+
+      // Single-pass little-endian Int16 -> Float32 [-1, 1]
+      const float32 = new Float32Array(sampleCount);
+      for (let i = 0; i < sampleCount; i++) {
+        const lo = raw.charCodeAt(i * 2);
+        const hi = raw.charCodeAt(i * 2 + 1);
+        let s = (hi << 8) | lo;
+        if (s >= 0x8000) s -= 0x10000;
+        float32[i] = s / (s < 0 ? 0x8000 : 0x7fff);
       }
 
-      const audioBuffer = ctx.createBuffer(1, float32.length, 24000);
+      const audioBuffer = ctx.createBuffer(1, sampleCount, 24000);
       audioBuffer.copyToChannel(float32, 0);
 
       const source = ctx.createBufferSource();
       source.buffer = audioBuffer;
-      source.connect(ctx.destination);
+      source.connect(this.gainNode || ctx.destination);
 
       const now = ctx.currentTime;
       const startAt = Math.max(now + 0.02, this.nextStartTime);
@@ -353,9 +380,13 @@ class TranslationAudioPlayer {
   }
 
   stop() {
+    if (this.gainNode) {
+      try { this.gainNode.disconnect(); } catch (_) {}
+    }
     if (this.audioContext) {
       try { this.audioContext.close(); } catch (_) {}
     }
+    this.gainNode = null;
     this.audioContext = null;
     this.nextStartTime = 0;
   }
@@ -385,8 +416,33 @@ export default function App() {
 
   const [settings, setSettings] = useState(() => loadSettings());
   const [showSettings, setShowSettings] = useState(false);
+  const [modelConfig, setModelConfig] = useState<{ defaultModel: string; models: ModelOption[] }>({
+    defaultModel: 'gemini-3.5-live-translate-preview',
+    models: [{ id: 'gemini-3.5-live-translate-preview', name: 'Gemini 3.5 Live Translate (Preview)' }],
+  });
+
+  const fetchModelConfig = async () => {
+    try {
+      const res = await fetch('/api/models');
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data && typeof data.defaultModel === 'string' && Array.isArray(data.models)) {
+        setModelConfig({
+          defaultModel: data.defaultModel,
+          models: data.models,
+        });
+      }
+    } catch (e) {
+      console.warn('[config] failed to load /api/models:', e);
+    }
+  };
+
+  useEffect(() => {
+    fetchModelConfig();
+  }, []);
 
   const [tokenUsage, setTokenUsageState] = useState(() => loadTokenUsage());
+  const lastConnUsageRef = useRef<{ input: number; output: number }>({ input: 0, output: 0 });
   const setTokenUsage = (u: { input: number; output: number }) => {
     setTokenUsageState(u);
     saveTokenUsage(u);
@@ -533,9 +589,51 @@ export default function App() {
     connectWebSocket();
   };
 
+  const flushPending = (reason: string) => {
+    console.log(`[commit] flush reason=${reason} orig=${JSON.stringify(pendingOrigRef.current)} trans=${JSON.stringify(pendingTransRef.current)}`);
+    const finalOrig = pendingOrigRef.current.trim();
+    const finalTrans = pendingTransRef.current.trim();
+    if (finalOrig) {
+      setOriginalBase((prev) => (prev ? prev + '\n\n' : '') + finalOrig);
+    }
+    if (finalTrans) {
+      setTranslatedBase((prev) => (prev ? prev + '\n\n' : '') + finalTrans);
+    }
+    pendingOrigRef.current = '';
+    pendingTransRef.current = '';
+    setOriginalLive('');
+    setTranslatedLive('');
+    if (segmentCommitTimer.current) {
+      clearTimeout(segmentCommitTimer.current);
+      segmentCommitTimer.current = null;
+    }
+  };
+
+  const armSilenceCommit = () => {
+    if (segmentCommitTimer.current) clearTimeout(segmentCommitTimer.current);
+    segmentCommitTimer.current = setTimeout(() => {
+      console.log(`[commit] timer fired (${SEGMENT_COMMIT_MS}ms)`);
+      segmentCommitTimer.current = null;
+      flushPending('timer');
+      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        try {
+          wsRef.current.send(JSON.stringify({ action: 'commit' }));
+        } catch (_) {}
+      }
+    }, SEGMENT_COMMIT_MS);
+  };
+
   const connectWebSocket = () => {
+    lastConnUsageRef.current = { input: 0, output: 0 };
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${protocol}//${window.location.host}/live?target=${encodeURIComponent(targetLang)}&silenceMs=${encodeURIComponent(String(settings.silenceMs))}`;
+    const params = new URLSearchParams({
+      target: targetLang,
+      silenceMs: String(settings.silenceMs),
+    });
+    if (settings.model.trim()) {
+      params.set('model', settings.model.trim());
+    }
+    const wsUrl = `${protocol}//${window.location.host}/live?${params.toString()}`;
 
     let ws: WebSocket;
     try {
@@ -618,35 +716,6 @@ export default function App() {
           console.log('[ws recv]', kind, Object.keys(msg).join(','));
         }
 
-        const flushPending = (reason: string) => {
-          console.log(`[commit] flush reason=${reason} orig=${JSON.stringify(pendingOrigRef.current)} trans=${JSON.stringify(pendingTransRef.current)}`);
-          const finalOrig = pendingOrigRef.current.trim();
-          const finalTrans = pendingTransRef.current.trim();
-          if (finalOrig) {
-            setOriginalBase((prev) => (prev ? prev + '\n\n' : '') + finalOrig);
-          }
-          if (finalTrans) {
-            setTranslatedBase((prev) => (prev ? prev + '\n\n' : '') + finalTrans);
-          }
-          pendingOrigRef.current = '';
-          pendingTransRef.current = '';
-          setOriginalLive('');
-          setTranslatedLive('');
-          if (segmentCommitTimer.current) {
-            clearTimeout(segmentCommitTimer.current);
-            segmentCommitTimer.current = null;
-          }
-        };
-
-        const armSilenceCommit = () => {
-          if (segmentCommitTimer.current) clearTimeout(segmentCommitTimer.current);
-          segmentCommitTimer.current = setTimeout(() => {
-            console.log(`[commit] timer fired (${SEGMENT_COMMIT_MS}ms)`);
-            segmentCommitTimer.current = null;
-            flushPending('timer');
-          }, SEGMENT_COMMIT_MS);
-        };
-
         if (msg.type === 'transcription') {
           const origDelta = msg.originalText || '';
           const transDelta = msg.translatedText || '';
@@ -695,10 +764,18 @@ export default function App() {
         }
 
         if (msg.type === 'usage') {
-          setTokenUsage({
-            input: msg.inputTokens || 0,
-            output: msg.outputTokens || 0,
-          });
+          const connIn = typeof msg.inputTokens === 'number' ? msg.inputTokens : 0;
+          const connOut = typeof msg.outputTokens === 'number' ? msg.outputTokens : 0;
+          const deltaIn = Math.max(0, connIn - lastConnUsageRef.current.input);
+          const deltaOut = Math.max(0, connOut - lastConnUsageRef.current.output);
+          lastConnUsageRef.current = { input: connIn, output: connOut };
+          if (deltaIn > 0 || deltaOut > 0) {
+            setTokenUsageState((prev) => {
+              const next = { input: prev.input + deltaIn, output: prev.output + deltaOut };
+              saveTokenUsage(next);
+              return next;
+            });
+          }
           return;
         }
 
@@ -787,8 +864,10 @@ export default function App() {
   };
 
   const handleSpeakTranslatedText = () => {
-    const last = (translatedLive || translatedBase).trim();
-    if (!last) return;
+    const latestParagraph = translatedLive.trim()
+      || translatedBase.split(/\n\n+/).filter((p) => p.trim()).pop()?.trim()
+      || '';
+    if (!latestParagraph) return;
 
     if (isSpeaking) {
       window.speechSynthesis.cancel();
@@ -802,15 +881,24 @@ export default function App() {
     }
 
     window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(last);
+    const utterance = new SpeechSynthesisUtterance(latestParagraph);
     const langMap: Record<string, string> = {
-      'English': 'en-US',
       'Chinese (Simplified)': 'zh-CN',
-      'Spanish': 'es-ES',
-      'French': 'fr-FR',
+      'Chinese (Traditional)': 'zh-TW',
+      'English': 'en-US',
       'Japanese': 'ja-JP',
       'Korean': 'ko-KR',
-      'German': 'de-DE'
+      'Spanish': 'es-ES',
+      'French': 'fr-FR',
+      'German': 'de-DE',
+      'Russian': 'ru-RU',
+      'Portuguese': 'pt-PT',
+      'Italian': 'it-IT',
+      'Arabic': 'ar-SA',
+      'Hindi': 'hi-IN',
+      'Vietnamese': 'vi-VN',
+      'Thai': 'th-TH',
+      'Polish': 'pl-PL',
     };
     utterance.lang = langMap[targetLang] || 'zh-CN';
     utterance.rate = 1.0;
@@ -823,8 +911,8 @@ export default function App() {
   };
 
   const handleSaveTranscript = () => {
-    const origFull = (originalBase + (originalLive ? (originalBase ? ' ' : '') + originalLive : '')).trim();
-    const transFull = (translatedBase + (translatedLive ? (translatedBase ? ' ' : '') + translatedLive : '')).trim();
+    const origFull = (originalBase + (originalLive ? (originalBase ? '\n\n' : '') + originalLive : '')).trim();
+    const transFull = (translatedBase + (translatedLive ? (translatedBase ? '\n\n' : '') + translatedLive : '')).trim();
     if (!origFull && !transFull) {
       setError('当前没有任何转写或翻译内容，无法保存。');
       return;
@@ -835,6 +923,7 @@ export default function App() {
       `Gemini 实时同传 — 保存的会话记录`,
       `保存时间: ${new Date().toLocaleString()}`,
       `目标语言: ${targetLang}`,
+      `使用模型: ${settings.model || modelConfig.defaultModel}`,
       `Token 累计(本次保存时刻): 入 ${tokenUsage.input} · 出 ${tokenUsage.output} · 合计 ${tokenUsage.input + tokenUsage.output}`,
       '=' .repeat(60),
       '',
@@ -844,7 +933,7 @@ export default function App() {
       '【原文转写】',
       origFull || '(无)',
       '',
-      '【中文翻译】',
+      `【译文 (${targetLang})】`,
       transFull || '(无)',
       '',
     ].join('\n');
@@ -901,7 +990,13 @@ export default function App() {
           {/* Settings (gear) */}
           <button
             type="button"
-            onClick={() => setShowSettings((v) => !v)}
+            onClick={() => {
+              setShowSettings((v) => {
+                const next = !v;
+                if (next) fetchModelConfig();
+                return next;
+              });
+            }}
             className={`relative w-9 h-9 rounded-full border flex items-center justify-center transition-colors ${
               showSettings
                 ? 'bg-slate-700 border-slate-500 text-white'
@@ -937,6 +1032,62 @@ export default function App() {
               >
                 <X className="w-4 h-4" />
               </button>
+            </div>
+
+            {/* 翻译模型 */}
+            <div className="mb-5">
+              <div className="flex items-baseline justify-between mb-1.5">
+                <label className="text-sm font-semibold text-slate-200">
+                  翻译模型
+                </label>
+                <span className="text-[11px] font-mono text-slate-400 truncate max-w-[11rem]" title={settings.model || modelConfig.defaultModel}>
+                  {settings.model ? '自定义' : '跟随配置默认'}
+                </span>
+              </div>
+              <select
+                value={
+                  settings.model === ''
+                    ? ''
+                    : modelConfig.models.some((m) => m.id === settings.model)
+                      ? settings.model
+                      : '__custom__'
+                }
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === '__custom__') {
+                    if (!settings.model || modelConfig.models.some((m) => m.id === settings.model)) {
+                      updateSettings({ model: modelConfig.defaultModel });
+                    }
+                  } else {
+                    updateSettings({ model: val });
+                  }
+                }}
+                disabled={isRecording || isConnecting}
+                className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-blue-500 disabled:opacity-50"
+              >
+                <option value="">
+                  跟随默认 ({modelConfig.defaultModel})
+                </option>
+                {modelConfig.models.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name} ({m.id})
+                  </option>
+                ))}
+                <option value="__custom__">手动输入模型 ID…</option>
+              </select>
+              {settings.model !== '' && !modelConfig.models.some((m) => m.id === settings.model) && (
+                <input
+                  type="text"
+                  value={settings.model}
+                  onChange={(e) => updateSettings({ model: e.target.value })}
+                  disabled={isRecording || isConnecting}
+                  placeholder="例如 gemini-3.5-live-translate-preview"
+                  className="mt-2 w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-100 focus:outline-none focus:border-blue-500 disabled:opacity-50"
+                />
+              )}
+              <p className="text-[11px] text-slate-500 mt-1.5 leading-relaxed">
+                可在 <code className="text-slate-400">models.config.json</code> 中预设模型列表。下次新建连接时生效。
+              </p>
             </div>
 
             {/* VAD 静默间隔 */}

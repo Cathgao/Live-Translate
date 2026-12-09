@@ -3,6 +3,13 @@ export type Settings = {
   silenceMs: number;
   fontSize: number;
   preventSleep: boolean;
+  model: string;
+};
+
+export type ModelOption = {
+  id: string;
+  name: string;
+  description?: string;
 };
 
 export type TokenUsage = {
@@ -34,6 +41,7 @@ export const DEFAULT_SETTINGS: Settings = {
   silenceMs: 1000,
   fontSize: 25,
   preventSleep: true,
+  model: '',
 };
 
 export const DEFAULT_TOKEN_USAGE: TokenUsage = {
@@ -69,6 +77,7 @@ export function loadSettings(): Settings {
         RANGES.fontSize.max,
       ),
       preventSleep: typeof parsed?.preventSleep === 'boolean' ? parsed.preventSleep : DEFAULT_SETTINGS.preventSleep,
+      model: typeof parsed?.model === 'string' ? parsed.model.trim() : DEFAULT_SETTINGS.model,
     };
   } catch {
     return { ...DEFAULT_SETTINGS };

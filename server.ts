@@ -19,11 +19,63 @@ const CLIENT_AUTH_TOKEN = process.env.CLIENT_AUTH_TOKEN || "";
 const clientAuthEnabled = CLIENT_AUTH_TOKEN.length > 0;
 
 // Default per official Live Translate docs (zh-cn): gemini-3.5-live-translate-preview.
-// Allow override via env if the user's API key doesn't list that exact model.
+// Priority: WS ?model=... > GEMINI_LIVE_TRANSLATE_MODEL env > models.config.json > built-in default.
 const DEFAULT_LIVE_TRANSLATE_MODEL = "gemini-3.5-live-translate-preview";
-const LIVE_TRANSLATE_MODEL = (
-  process.env.GEMINI_LIVE_TRANSLATE_MODEL || DEFAULT_LIVE_TRANSLATE_MODEL
-).replace(/^models\//, "");
+const MODELS_CONFIG_PATH = path.join(process.cwd(), "models.config.json");
+
+interface ModelOption {
+  id: string;
+  name: string;
+  description?: string;
+}
+
+interface ModelsConfig {
+  defaultModel: string;
+  models: ModelOption[];
+}
+
+function normalizeModelId(id: string): string {
+  return id.trim().replace(/^models\//, "");
+}
+
+function loadModelsConfig(): ModelsConfig {
+  let fileDefault = "";
+  let models: ModelOption[] = [];
+
+  try {
+    if (fs.existsSync(MODELS_CONFIG_PATH)) {
+      const raw = fs.readFileSync(MODELS_CONFIG_PATH, "utf-8");
+      const parsed = JSON.parse(raw);
+      if (typeof parsed?.defaultModel === "string") {
+        fileDefault = normalizeModelId(parsed.defaultModel);
+      }
+      if (Array.isArray(parsed?.models)) {
+        models = parsed.models
+          .filter((m: any) => m && typeof m.id === "string" && m.id.trim().length > 0)
+          .map((m: any) => ({
+            id: normalizeModelId(m.id),
+            name: typeof m.name === "string" && m.name.trim() ? m.name.trim() : normalizeModelId(m.id),
+            ...(typeof m.description === "string" && m.description.trim()
+              ? { description: m.description.trim() }
+              : {}),
+          }));
+      }
+    }
+  } catch (e) {
+    console.warn(`[config] failed to read ${MODELS_CONFIG_PATH}:`, e);
+  }
+
+  const envModel = process.env.GEMINI_LIVE_TRANSLATE_MODEL
+    ? normalizeModelId(process.env.GEMINI_LIVE_TRANSLATE_MODEL)
+    : "";
+  const defaultModel = envModel || fileDefault || DEFAULT_LIVE_TRANSLATE_MODEL;
+
+  if (!models.some((m) => m.id === defaultModel)) {
+    models.unshift({ id: defaultModel, name: defaultModel });
+  }
+
+  return { defaultModel, models };
+}
 
 // Gemini Live WSS endpoint — stable across Live / Live Translate.
 const GEMINI_LIVE_WSS =
@@ -205,8 +257,8 @@ async function startServer() {
       "Chinese (Simplified)";
     const requestedModel = url.searchParams.get("model") || "";
     const modelName = requestedModel
-      ? requestedModel.replace(/^models\//, "")
-      : LIVE_TRANSLATE_MODEL;
+      ? normalizeModelId(requestedModel)
+      : loadModelsConfig().defaultModel;
     const targetLangCode = getTargetLanguageCode(targetLang);
     const silenceMs = (() => {
       const raw = url.searchParams.get("silenceMs");
@@ -677,6 +729,10 @@ async function startServer() {
     safeSend(clientWs, { type: "connection_established" });
   });
 
+  app.get("/api/models", (_req, res) => {
+    res.json(loadModelsConfig());
+  });
+
   // Vite middleware for development; static for production.
   if (process.env.NODE_ENV !== "production") {
     // Frontend lives in ./frontend; root tells Vite where to find
@@ -705,9 +761,10 @@ async function startServer() {
 
   const HOST = process.env.HOST || "0.0.0.0";
   server.listen(PORT, HOST, () => {
+    const { defaultModel, models } = loadModelsConfig();
     console.log(`Server running on http://${HOST}:${PORT}`);
     console.log(
-      `Live Translate model: models/${LIVE_TRANSLATE_MODEL} (override via GEMINI_LIVE_TRANSLATE_MODEL)`,
+      `Live Translate model: models/${defaultModel} (${models.length} configured in models.config.json; override via GEMINI_LIVE_TRANSLATE_MODEL)`,
     );
   });
 }
