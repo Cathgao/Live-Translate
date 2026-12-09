@@ -34,7 +34,7 @@ if (typeof window !== 'undefined' && !(window as any).__console_intercepted) {
         if (logBuffer.length > MAX_LOG_ENTRIES) {
           logBuffer.shift();
         }
-      } catch (_) {}
+      } catch (_) { }
       if (orig) {
         orig.apply(console, args);
       }
@@ -48,7 +48,7 @@ if (typeof window !== 'undefined' && !(window as any).__console_intercepted) {
         level: 'error',
         msg: `[Uncaught Error] ${e.message} at ${e.filename}:${e.lineno}:${e.colno} ${e.error ? e.error.stack || '' : ''}`
       });
-    } catch (_) {}
+    } catch (_) { }
   });
 
   window.addEventListener('unhandledrejection', (e) => {
@@ -58,7 +58,7 @@ if (typeof window !== 'undefined' && !(window as any).__console_intercepted) {
         level: 'error',
         msg: `[Unhandled Rejection] ${e.reason ? (e.reason.stack || e.reason) : e.reason}`
       });
-    } catch (_) {}
+    } catch (_) { }
   });
 }
 
@@ -218,7 +218,7 @@ class AudioRecorderManager {
           } else {
             await this.audioContext.resume();
           }
-        } catch (_) {}
+        } catch (_) { }
       }
     }, 1500);
   }
@@ -281,20 +281,20 @@ class AudioRecorderManager {
   stop() {
     this.stopWatchdog();
     if (this.workletNode) {
-      try { this.workletNode.port.postMessage({ type: 'stop' }); } catch (_) {}
-      try { this.workletNode.disconnect(); } catch (_) {}
+      try { this.workletNode.port.postMessage({ type: 'stop' }); } catch (_) { }
+      try { this.workletNode.disconnect(); } catch (_) { }
     }
     if (this.dummyGainNode) {
-      try { this.dummyGainNode.disconnect(); } catch (_) {}
+      try { this.dummyGainNode.disconnect(); } catch (_) { }
     }
     if (this.sourceNode) {
-      try { this.sourceNode.disconnect(); } catch (_) {}
+      try { this.sourceNode.disconnect(); } catch (_) { }
     }
     if (this.stream) {
       this.stream.getTracks().forEach((t) => t.stop());
     }
     if (this.audioContext) {
-      this.audioContext.close().catch(() => {});
+      this.audioContext.close().catch(() => { });
     }
     this.stream = null;
     this.workletNode = null;
@@ -346,7 +346,7 @@ class TranslationAudioPlayer {
     try {
       const ctx = this.ensureContext();
       if (ctx.state === 'suspended') {
-        ctx.resume().catch(() => {});
+        ctx.resume().catch(() => { });
       }
 
       const raw = atob(base64Pcm);
@@ -381,10 +381,10 @@ class TranslationAudioPlayer {
 
   stop() {
     if (this.gainNode) {
-      try { this.gainNode.disconnect(); } catch (_) {}
+      try { this.gainNode.disconnect(); } catch (_) { }
     }
     if (this.audioContext) {
-      try { this.audioContext.close(); } catch (_) {}
+      try { this.audioContext.close(); } catch (_) { }
     }
     this.gainNode = null;
     this.audioContext = null;
@@ -510,7 +510,7 @@ export default function App() {
     if (wakeLockSentinelRef.current) {
       try {
         await wakeLockSentinelRef.current.release();
-      } catch (_) {}
+      } catch (_) { }
       wakeLockSentinelRef.current = null;
     }
     setIsKeepAwakeActive(false);
@@ -618,7 +618,7 @@ export default function App() {
       if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
         try {
           wsRef.current.send(JSON.stringify({ action: 'commit' }));
-        } catch (_) {}
+        } catch (_) { }
       }
     }, SEGMENT_COMMIT_MS);
   };
@@ -843,7 +843,7 @@ export default function App() {
           wsRef.current.send(JSON.stringify({ action: 'flush' }));
         }
         wsRef.current.close();
-      } catch (_) {}
+      } catch (_) { }
       wsRef.current = null;
     }
 
@@ -925,7 +925,7 @@ export default function App() {
       `目标语言: ${targetLang}`,
       `使用模型: ${settings.model || modelConfig.defaultModel}`,
       `Token 累计(本次保存时刻): 入 ${tokenUsage.input} · 出 ${tokenUsage.output} · 合计 ${tokenUsage.input + tokenUsage.output}`,
-      '=' .repeat(60),
+      '='.repeat(60),
       '',
     ].join('\n');
 
@@ -997,11 +997,10 @@ export default function App() {
                 return next;
               });
             }}
-            className={`relative w-9 h-9 rounded-full border flex items-center justify-center transition-colors ${
-              showSettings
+            className={`relative w-9 h-9 rounded-full border flex items-center justify-center transition-colors ${showSettings
                 ? 'bg-slate-700 border-slate-500 text-white'
                 : 'bg-slate-800/90 hover:bg-slate-700 border-slate-700 text-slate-300 hover:text-white'
-            }`}
+              }`}
             title="设置"
             aria-label="设置"
           >
@@ -1085,9 +1084,6 @@ export default function App() {
                   className="mt-2 w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-100 focus:outline-none focus:border-blue-500 disabled:opacity-50"
                 />
               )}
-              <p className="text-[11px] text-slate-500 mt-1.5 leading-relaxed">
-                可在 <code className="text-slate-400">models.config.json</code> 中预设模型列表。下次新建连接时生效。
-              </p>
             </div>
 
             {/* VAD 静默间隔 */}
@@ -1162,15 +1158,13 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => updateSettings({ preventSleep: !settings.preventSleep })}
-                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
-                    settings.preventSleep ? 'bg-amber-500' : 'bg-slate-700'
-                  }`}
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${settings.preventSleep ? 'bg-amber-500' : 'bg-slate-700'
+                    }`}
                   title="切换麦克风开启时屏幕常亮"
                 >
                   <span
-                    className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
-                      settings.preventSleep ? 'translate-x-6' : 'translate-x-1'
-                    }`}
+                    className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${settings.preventSleep ? 'translate-x-6' : 'translate-x-1'
+                      }`}
                   />
                 </button>
               </div>
@@ -1363,7 +1357,7 @@ export default function App() {
             </div>
           </div>
 
-          </section>
+        </section>
 
         {/* Bottom Half: Translated Text — accumulating turns */}
         <section className="flex-1 bg-slate-950 p-6 md:p-10 relative flex flex-col min-h-0">
@@ -1380,11 +1374,10 @@ export default function App() {
               {(translatedBase || translatedLive) && (
                 <button
                   onClick={handleSpeakTranslatedText}
-                  className={`flex items-center gap-2 sm:px-3.5 p-2 sm:py-1.5 rounded-full text-xs font-semibold transition-all shadow-md ${
-                    isSpeaking
+                  className={`flex items-center gap-2 sm:px-3.5 p-2 sm:py-1.5 rounded-full text-xs font-semibold transition-all shadow-md ${isSpeaking
                       ? 'bg-emerald-600 text-white animate-pulse'
                       : 'bg-emerald-950/90 text-emerald-300 hover:bg-emerald-900 border border-emerald-800'
-                  }`}
+                    }`}
                   title="朗读最新一段翻译"
                 >
                   {isSpeaking ? (
@@ -1446,11 +1439,10 @@ export default function App() {
             <button
               onClick={toggleRecording}
               disabled={isConnecting}
-              className={`w-14 h-14 sm:w-16 sm:h-16 rounded-full shrink-0 ${
-                isRecording
+              className={`w-14 h-14 sm:w-16 sm:h-16 rounded-full shrink-0 ${isRecording
                   ? 'bg-red-600 hover:bg-red-500 shadow-[0_0_35px_rgba(220,38,38,0.5)]'
                   : 'bg-blue-600 hover:bg-blue-500 shadow-[0_0_35px_rgba(37,99,235,0.5)]'
-              } flex items-center justify-center border-4 border-slate-950 transition-all active:scale-95 disabled:opacity-50 z-10`}
+                } flex items-center justify-center border-4 border-slate-950 transition-all active:scale-95 disabled:opacity-50 z-10`}
               title={isRecording ? '点击停止录音' : '点击开始实时语音翻译'}
             >
               {isConnecting ? (
@@ -1466,11 +1458,10 @@ export default function App() {
               {/* Top Row: Mic status badge + 3 Action buttons */}
               <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap">
                 <div
-                  className={`flex items-center gap-2 px-3 py-1.5 rounded-full border backdrop-blur transition-colors shrink-0 ${
-                    isRecording
+                  className={`flex items-center gap-2 px-3 py-1.5 rounded-full border backdrop-blur transition-colors shrink-0 ${isRecording
                       ? 'bg-slate-950/80 border-slate-800'
                       : 'bg-red-950/40 border-red-900/60'
-                  }`}
+                    }`}
                 >
                   {isRecording ? (
                     <>
@@ -1503,11 +1494,10 @@ export default function App() {
                       translationPlayerRef.current?.setMuted(!next);
                     }}
                     title="切换翻译语音自动播放"
-                    className={`flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
-                      autoPlayAudio
+                    className={`flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-lg border transition-colors whitespace-nowrap shrink-0 ${autoPlayAudio
                         ? 'text-indigo-300 bg-indigo-950/60 hover:bg-indigo-900/70 border-indigo-800/80'
                         : 'text-slate-400 hover:text-slate-200 bg-slate-800 hover:bg-slate-700 border-slate-700'
-                    }`}
+                      }`}
                   >
                     {autoPlayAudio ? (
                       <Volume2 className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
@@ -1557,11 +1547,10 @@ export default function App() {
               {/* Bottom Row: Token 计数 */}
               {(isRecording || isConnecting || tokenUsage.input > 0 || tokenUsage.output > 0) && (
                 <div
-                  className={`flex items-center gap-2 px-3 py-1 rounded-full border text-[11px] font-mono shadow-sm backdrop-blur transition-colors whitespace-nowrap shrink-0 ${
-                    isRecording || isConnecting
+                  className={`flex items-center gap-2 px-3 py-1 rounded-full border text-[11px] font-mono shadow-sm backdrop-blur transition-colors whitespace-nowrap shrink-0 ${isRecording || isConnecting
                       ? 'bg-slate-950/90 border-slate-700 text-slate-300'
                       : 'bg-slate-900 border-slate-800 text-slate-500'
-                  }`}
+                    }`}
                   title="本次会话累计消耗的 token(来自服务端 usageMetadata)"
                 >
                   <span className="text-slate-500">Tokens</span>

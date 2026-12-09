@@ -77,6 +77,87 @@ function loadModelsConfig(): ModelsConfig {
   return { defaultModel, models };
 }
 
+const GEMINI_MODELS_API = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100";
+const MODEL_LIST_CACHE_TTL_MS = 5 * 60 * 1000;
+let cachedApiModels: { fetchedAt: number; models: ModelOption[] } | null = null;
+
+function isLiveTranslateModel(model: any): boolean {
+  const methods: unknown = model?.supportedGenerationMethods;
+  if (!Array.isArray(methods) || !methods.includes("bidiGenerateContent")) {
+    return false;
+  }
+  const id = typeof model?.name === "string" ? normalizeModelId(model.name).toLowerCase() : "";
+  // Filter out general Live / Native Audio / Transcribe / Robotics models that don't support translationConfig.
+  return id.includes("live-translate");
+}
+
+async function fetchLiveTranslateModelsFromApi(forceRefresh = false): Promise<ModelOption[] | null> {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) return null;
+
+  if (
+    !forceRefresh &&
+    cachedApiModels &&
+    Date.now() - cachedApiModels.fetchedAt < MODEL_LIST_CACHE_TTL_MS
+  ) {
+    return cachedApiModels.models;
+  }
+
+  try {
+    const res = await fetch(`${GEMINI_MODELS_API}&key=${encodeURIComponent(apiKey)}`, {
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) {
+      console.warn(`[config] Gemini models.list returned HTTP ${res.status}`);
+      return null;
+    }
+    const data: any = await res.json();
+    const rawModels: any[] = Array.isArray(data?.models) ? data.models : [];
+    const filtered: ModelOption[] = rawModels
+      .filter(isLiveTranslateModel)
+      .map((m) => {
+        const id = normalizeModelId(m.name);
+        return {
+          id,
+          name: typeof m.displayName === "string" && m.displayName.trim() ? m.displayName.trim() : id,
+          ...(typeof m.description === "string" && m.description.trim()
+            ? { description: m.description.trim() }
+            : {}),
+        };
+      });
+
+    cachedApiModels = { fetchedAt: Date.now(), models: filtered };
+    return filtered;
+  } catch (e: any) {
+    console.warn(`[config] failed to fetch live-translate models from Gemini API:`, e?.message || e);
+    return null;
+  }
+}
+
+async function getMergedModelsConfig(forceRefresh = false): Promise<ModelsConfig & { source: "api+config" | "config" }> {
+  const local = loadModelsConfig();
+  const apiModels = await fetchLiveTranslateModelsFromApi(forceRefresh);
+  if (!apiModels) {
+    return { ...local, source: "config" };
+  }
+
+  const byId = new Map<string, ModelOption>();
+  for (const m of local.models) {
+    byId.set(m.id, m);
+  }
+  for (const m of apiModels) {
+    if (!byId.has(m.id)) {
+      byId.set(m.id, m);
+    }
+  }
+
+  return {
+    defaultModel: local.defaultModel,
+    models: Array.from(byId.values()),
+    source: "api+config",
+  };
+}
+
 // Gemini Live WSS endpoint — stable across Live / Live Translate.
 const GEMINI_LIVE_WSS =
   "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
@@ -729,8 +810,10 @@ async function startServer() {
     safeSend(clientWs, { type: "connection_established" });
   });
 
-  app.get("/api/models", (_req, res) => {
-    res.json(loadModelsConfig());
+  app.get("/api/models", async (req, res) => {
+    const forceRefresh = req.query.refresh === "1" || req.query.refresh === "true";
+    const config = await getMergedModelsConfig(forceRefresh);
+    res.json(config);
   });
 
   // Vite middleware for development; static for production.

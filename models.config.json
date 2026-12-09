@@ -1,10 +1,15 @@
 {
-  "defaultModel": "gemini-3.5-live-translate-preview",
+  "defaultModel": "gemini-4-live-translate",
   "models": [
     {
       "id": "gemini-3.5-live-translate-preview",
-      "name": "Gemini 3.5 Live Translate (Preview)",
-      "description": "官方实时同传专用模型（默认）"
+      "name": "Gemini 3.5 Live Translate",
+      "description": "Gemini3.5同传模型"
+    },
+    {
+      "id": "gemini-4-live-translate",
+      "name": "Gemini 4 Live Translate",
+      "description": "Gemini4同传模型"
     }
   ]
 }
